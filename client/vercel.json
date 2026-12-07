@@ -2,12 +2,16 @@
 {
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "https://quan-ly-sach-8yyb.onrender.com/api/$1"
+      "source": "/api/:path*",
+      "destination": "https://quan-ly-sach-8yyb.onrender.com/api/:path*"
     },
     {
-      "source": "/uploads/(.*)",
-      "destination": "https://quan-ly-sach-8yyb.onrender.com/uploads/$1"
+      "source": "/uploads/:path*",
+      "destination": "https://quan-ly-sach-8yyb.onrender.com/uploads/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }
