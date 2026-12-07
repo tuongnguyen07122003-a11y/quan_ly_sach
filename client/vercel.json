@@ -3,6 +3,19 @@
   "rewrites": [
     {
       "source": "/api/:path*",
+      "destination": "https://quan-ly-sach-8yyb.onrender.com/api/:path*"
+    },
+    {
+      "source": "/uploads/:path*",
+      "destination": "https://quan-ly-sach-8yyb.onrender.com/uploads/:path*"
+    }
+  ]
+}
+
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
       "destination": "https://quan-ly-sach-47la.onrender.com/api/:path*"
     },
     {
