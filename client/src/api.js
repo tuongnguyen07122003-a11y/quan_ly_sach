@@ -45,7 +45,7 @@ export const updateBook = (id, b) => put(`/books/${id}`, b);
 export const deleteBook = (id) => request(`/books/${id}`, { method: "DELETE" });
 
 // Xác thực
-export const loginApi = (email, password) => post("/auth/login", { email, password });
+export const loginApi = (identifier, password) => post("/auth/login", { identifier, password });
 export const forgotPasswordApi = (email) => post("/auth/forgot-password", { email });
 export const resetPasswordApi = (email, otp, newPassword) => post("/auth/reset-password", { email, otp, newPassword });
 export const registerApi = (data) => post("/auth/register", data);
@@ -82,6 +82,7 @@ export async function uploadImage(file, type = "book") {
   return data; // { url }
 }
 export const updateProfileApi = (data) => put("/auth/profile", data);
+export const changePhoneApi = (phone, currentPassword) => put("/auth/profile/phone", { phone, currentPassword });
 export const requestEmailChangeApi = (newEmail, currentPassword) => post("/auth/profile/email/request", { newEmail, currentPassword });
 export const verifyEmailChangeApi = (otp) => post("/auth/profile/email/verify", { otp });
 

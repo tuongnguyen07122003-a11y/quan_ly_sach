@@ -5,7 +5,7 @@ import { changePasswordApi, deleteAccountApi, requestEmailChangeApi, verifyEmail
 import ImageUpload from "../components/ImageUpload.jsx";
 
 export default function Profile() {
-  const { user, saveProfile, logout } = useAuth();
+  const { user, saveProfile, changePhone, logout } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState(user.name);
   const [avatar, setAvatar] = useState(user.avatar || "");
@@ -28,6 +28,12 @@ export default function Profile() {
   const [emailMsg, setEmailMsg] = useState("");
   const [emailError, setEmailError] = useState("");
   const [emailBusy, setEmailBusy] = useState(false);
+  const [newPhone, setNewPhone] = useState("");
+  const [phonePassword, setPhonePassword] = useState("");
+  const [phoneMsg, setPhoneMsg] = useState("");
+  const [phoneError, setPhoneError] = useState("");
+  const [phoneBusy, setPhoneBusy] = useState(false);
+
 
   const submit = async (e) => {
     e.preventDefault();
@@ -80,6 +86,23 @@ export default function Profile() {
     }
   };
 
+  const submitPhoneChange = async (e) => {
+    e.preventDefault();
+    setPhoneError("");
+    setPhoneMsg("");
+    setPhoneBusy(true);
+    try {
+      const updated = await changePhone(newPhone, phonePassword);
+      setNewPhone("");
+      setPhonePassword("");
+      setPhoneMsg(`Đổi số điện thoại thành công: ${updated.phone}`);
+    } catch (err) {
+      setPhoneError(err.message);
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
   const changePassword = async (e) => {
     e.preventDefault();
     setPasswordMsg("");
@@ -123,11 +146,27 @@ export default function Profile() {
         <input value={name} onChange={(e) => setName(e.target.value)} required />
         <label className="field-label">Email hiện tại</label>
         <input value={user.email} disabled />
+        <label className="field-label">Số điện thoại hiện tại</label>
+        <input value={user.phone || "Chưa cập nhật"} disabled />
         <p className="muted small">
           Vai trò: <b>{user.role === "admin" ? "Quản trị viên" : "Người dùng"}</b>
         </p>
         <button className="btn primary" type="submit" disabled={busy}>
           {busy ? "Đang lưu..." : "Lưu thay đổi"}
+        </button>
+      </form>
+
+      <form className="card auth-card" style={{ maxWidth: 520 }} onSubmit={submitPhoneChange}>
+        <h2>Đổi số điện thoại</h2>
+        <p className="muted small">Số điện thoại mới sẽ được dùng để đăng nhập. Vì hệ thống hiện chưa tích hợp dịch vụ gửi SMS, thao tác đổi số được xác nhận bằng mật khẩu hiện tại.</p>
+        {phoneError && <div className="error">{phoneError}</div>}
+        {phoneMsg && <div className="success">{phoneMsg}</div>}
+        <label className="field-label">Số điện thoại mới</label>
+        <input type="tel" inputMode="tel" autoComplete="tel" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="Ví dụ: 0912345678" pattern="0[0-9]{9}" title="Nhập số điện thoại Việt Nam gồm 10 chữ số, bắt đầu bằng 0" required />
+        <label className="field-label">Mật khẩu hiện tại</label>
+        <input type="password" autoComplete="current-password" value={phonePassword} onChange={(e) => setPhonePassword(e.target.value)} required />
+        <button className="btn primary" type="submit" disabled={phoneBusy}>
+          {phoneBusy ? "Đang cập nhật..." : "Xác nhận đổi số điện thoại"}
         </button>
       </form>
 

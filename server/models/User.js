@@ -22,7 +22,7 @@ const userSchema = new mongoose.Schema(
     googleId: { type: String, unique: true, sparse: true },
     facebookId: { type: String, unique: true, sparse: true },
     avatar: { type: String },
-    phone: { type: String, trim: true, default: "" },
+    phone: { type: String, trim: true, default: undefined },
     address: { type: String, trim: true, default: "" },
     role: { type: String, enum: ["user", "admin"], default: "user" },
     active: { type: Boolean, default: true },
@@ -36,6 +36,12 @@ const userSchema = new mongoose.Schema(
     passwordResetExpiresAt: { type: Date, default: undefined, select: false },
   },
   { timestamps: true }
+);
+
+// Chỉ số điện thoại đã nhập mới tham gia unique index; tài khoản OAuth cũ chưa có số điện thoại vẫn hợp lệ.
+userSchema.index(
+  { phone: 1 },
+  { unique: true, partialFilterExpression: { phone: { $type: "string", $gt: "" } } }
 );
 
 // Luôn mã hóa mật khẩu mới bằng bcrypt. Mật khẩu dạng chữ thường cũ vẫn được

@@ -22,11 +22,26 @@ const signToken = (user) =>
   });
 
 // ---------- Đăng ký / đăng nhập thường ----------
+function normalizeVietnamPhone(value) {
+  let phone = String(value || "").trim().replace(/[\\s().-]/g, "");
+  if (phone.startsWith("+84")) phone = `0${phone.slice(3)}`;
+  else if (phone.startsWith("84") && phone.length === 11) phone = `0${phone.slice(2)}`;
+  return phone;
+}
+
+function isValidVietnamPhone(phone) {
+  return /^0[0-9]{9}$/.test(phone);
+}
+
 router.post("/register", async (req, res) => {
   try {
     const { name, email, password } = req.body;
-    if (!name || !email || !password) {
-      return res.status(400).json({ message: "Vui lòng nhập đầy đủ thông tin" });
+    const phone = normalizeVietnamPhone(req.body?.phone);
+    if (!name || !email || !password || !phone) {
+      return res.status(400).json({ message: "Vui lòng nhập đầy đủ họ tên, email, số điện thoại và mật khẩu" });
+    }
+    if (!isValidVietnamPhone(phone)) {
+      return res.status(400).json({ message: "Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại Việt Nam gồm 10 chữ số." });
     }
     if (password.length < 6) {
       return res.status(400).json({ message: "Mật khẩu phải có ít nhất 6 ký tự" });
@@ -34,9 +49,15 @@ router.post("/register", async (req, res) => {
     if (await User.findOne({ email: email.toLowerCase().trim() })) {
       return res.status(400).json({ message: "Email đã được sử dụng" });
     }
-    const user = await User.create({ name, email, password, role: "user" });
+    if (await User.exists({ phone })) {
+      return res.status(409).json({ message: "Số điện thoại đã được sử dụng" });
+    }
+    const user = await User.create({ name, email, phone, password, role: "user" });
     res.status(201).json({ token: signToken(user), user });
   } catch (err) {
+    if (err.code === 11000 && err.keyPattern?.phone) {
+      return res.status(409).json({ message: "Số điện thoại đã được sử dụng" });
+    }
     res.status(400).json({ message: err.message });
   }
 });
@@ -219,10 +240,15 @@ router.post("/reset-password", async (req, res) => {
 
 router.post("/login", async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const user = await User.findOne({ email: (email || "").toLowerCase().trim() });
-    if (!user || !(await user.matchPassword(password || ""))) {
-      return res.status(401).json({ message: "Email hoặc mật khẩu không đúng" });
+    const identifier = String(req.body?.phone || req.body?.identifier || req.body?.email || "").trim();
+    const password = req.body?.password || "";
+    const normalizedPhone = normalizeVietnamPhone(identifier);
+    // Ưu tiên số điện thoại; giữ đăng nhập email cho tài khoản cũ chưa cập nhật số điện thoại.
+    const user = identifier.includes("@")
+      ? await User.findOne({ email: identifier.toLowerCase() })
+      : await User.findOne({ phone: normalizedPhone });
+    if (!user || !(await user.matchPassword(password))) {
+      return res.status(401).json({ message: "Số điện thoại hoặc mật khẩu không đúng" });
     }
     if (!user.active) return res.status(403).json({ message: "Tài khoản đã bị khóa" });
     res.json({ token: signToken(user), user });
@@ -257,6 +283,38 @@ router.put("/profile", protect, async (req, res) => {
     res.json(user);
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+});
+
+// Người dùng đổi số điện thoại; yêu cầu mật khẩu hiện tại nếu tài khoản có mật khẩu.
+router.put("/profile/phone", protect, async (req, res) => {
+  try {
+    const phone = normalizeVietnamPhone(req.body?.phone);
+    const currentPassword = String(req.body?.currentPassword || "");
+    if (!isValidVietnamPhone(phone)) {
+      return res.status(400).json({ message: "Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại Việt Nam gồm 10 chữ số." });
+    }
+    if (phone === req.user.phone) {
+      return res.status(400).json({ message: "Số điện thoại mới phải khác số hiện tại" });
+    }
+    if (!req.user.password) {
+      return res.status(400).json({ message: "Tài khoản Google/Facebook chưa có mật khẩu. Vui lòng thiết lập mật khẩu trong mục Đổi mật khẩu trước khi đổi số điện thoại." });
+    }
+    if (!(await req.user.matchPassword(currentPassword))) {
+      return res.status(400).json({ message: "Mật khẩu hiện tại không chính xác" });
+    }
+    if (await User.exists({ phone, _id: { $ne: req.user._id } })) {
+      return res.status(409).json({ message: "Số điện thoại này đã được tài khoản khác sử dụng" });
+    }
+    req.user.phone = phone;
+    await req.user.save();
+    logActivity({ user: req.user }, "Người dùng đổi số điện thoại", "user", req.user._id, phone);
+    return res.json(req.user);
+  } catch (err) {
+    if (err.code === 11000 && err.keyPattern?.phone) {
+      return res.status(409).json({ message: "Số điện thoại này vừa được tài khoản khác sử dụng" });
+    }
+    return res.status(400).json({ message: err.message || "Không thể đổi số điện thoại" });
   }
 });
 
