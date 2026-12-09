@@ -1,24 +1,81 @@
 import Book from "../models/Book.js";
+import Order from "../models/Order.js";
 import { publishAdminEvent } from "./realtime.js";
 
-// Trừ tồn kho (chỉ trừ một lần cho mỗi đơn)
+// Claim stock deduction atomically so duplicate IPN/Return callbacks cannot
+// decrement inventory more than once for the same order.
 export async function deductStock(order) {
-  if (order.stockDeducted) return;
-  for (const it of order.items) {
-    await Book.updateOne({ _id: it.book }, { $inc: { quantity: -it.quantity } });
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, stockDeducted: { $ne: true } },
+    { $set: { stockDeducted: true } },
+    { new: true }
+  );
+
+  if (!claimed) {
+    const current = await Order.findById(order._id).select("stockDeducted");
+    if (current?.stockDeducted) {
+      order.stockDeducted = true;
+      return;
+    }
+    throw new Error("Không thể khóa tồn kho cho đơn hàng");
   }
-  order.stockDeducted = true;
-  await order.save();
-  publishAdminEvent("inventory", { bookIds: order.items.map((it) => String(it.book)), reason: "order-stock-deducted" });
+
+  const decremented = [];
+  try {
+    for (const item of claimed.items) {
+      const result = await Book.updateOne(
+        { _id: item.book, quantity: { $gte: item.quantity } },
+        { $inc: { quantity: -item.quantity } }
+      );
+      if (result.modifiedCount !== 1) {
+        throw new Error(`Sách \"${item.title}\" không còn đủ số lượng tồn kho`);
+      }
+      decremented.push(item);
+    }
+    order.stockDeducted = true;
+    publishAdminEvent("inventory", {
+      bookIds: claimed.items.map((item) => String(item.book)),
+      reason: "order-stock-deducted",
+    });
+  } catch (error) {
+    for (const item of decremented) {
+      await Book.updateOne({ _id: item.book }, { $inc: { quantity: item.quantity } });
+    }
+    await Order.updateOne({ _id: order._id, stockDeducted: true }, { $set: { stockDeducted: false } });
+    order.stockDeducted = false;
+    throw error;
+  }
 }
 
-// Hoàn lại tồn kho khi hủy đơn
+// Claim restoration atomically to avoid adding stock more than once.
 export async function restoreStock(order) {
-  if (!order.stockDeducted) return;
-  for (const it of order.items) {
-    await Book.updateOne({ _id: it.book }, { $inc: { quantity: it.quantity } });
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, stockDeducted: true },
+    { $set: { stockDeducted: false } },
+    { new: true }
+  );
+  if (!claimed) {
+    order.stockDeducted = false;
+    return;
   }
-  order.stockDeducted = false;
-  await order.save();
-  publishAdminEvent("inventory", { bookIds: order.items.map((it) => String(it.book)), reason: "order-stock-restored" });
+
+  const restored = [];
+  try {
+    for (const item of claimed.items) {
+      await Book.updateOne({ _id: item.book }, { $inc: { quantity: item.quantity } });
+      restored.push(item);
+    }
+    order.stockDeducted = false;
+    publishAdminEvent("inventory", {
+      bookIds: claimed.items.map((item) => String(item.book)),
+      reason: "order-stock-restored",
+    });
+  } catch (error) {
+    for (const item of restored) {
+      await Book.updateOne({ _id: item.book }, { $inc: { quantity: -item.quantity } });
+    }
+    await Order.updateOne({ _id: order._id, stockDeducted: false }, { $set: { stockDeducted: true } });
+    order.stockDeducted = true;
+    throw error;
+  }
 }

@@ -132,6 +132,25 @@ router.post("/:id/:provider", async (req, res) => {
     if (["paid", "cancelled"].includes(order.status)) {
       return res.status(400).json({ message: "Đơn hàng này không thể thanh toán" });
     }
+
+    // Do not open multiple live gateway sessions for one order. Expire stale
+    // attempts after 15 minutes so the customer can safely retry.
+    const expiry = new Date(Date.now() - 15 * 60 * 1000);
+    await Payment.updateMany(
+      { order: order._id, status: "initiated", createdAt: { $lt: expiry } },
+      { $set: { status: "failed", message: "Phiên thanh toán đã hết hạn", resultCode: "EXPIRED" } }
+    );
+    const activePayment = await Payment.findOne({
+      order: order._id,
+      status: "initiated",
+      createdAt: { $gte: expiry },
+    }).sort({ createdAt: -1 });
+    if (activePayment) {
+      return res.status(409).json({
+        message: "Đơn hàng đang có phiên thanh toán chưa kết thúc. Vui lòng hoàn tất hoặc chờ phiên này hết hạn trước khi thử lại.",
+      });
+    }
+
     if (order.total < provider.min || order.total > provider.max) {
       return res.status(400).json({
         message: `${provider.label} chỉ nhận đơn từ ${money(provider.min)} đến ${money(provider.max)}`,
@@ -143,8 +162,7 @@ router.post("/:id/:provider", async (req, res) => {
       await order.save();
     }
     const txnRef = `${order._id}${Date.now()}`;
-    const url = await provider.getUrl(order, req, txnRef);
-    await Payment.create({
+    const payment = await Payment.create({
       order: order._id,
       user: req.user._id,
       provider: req.params.provider,
@@ -152,9 +170,40 @@ router.post("/:id/:provider", async (req, res) => {
       amount: order.total,
       status: "initiated",
     });
-    res.json({ url });
+
+    try {
+      const url = await provider.getUrl(order, req, txnRef);
+      return res.json({ url, paymentId: payment._id });
+    } catch (gatewayError) {
+      await Payment.updateOne(
+        { _id: payment._id, status: "initiated" },
+        { $set: { status: "failed", message: gatewayError.message, resultCode: "CREATE_FAILED" } }
+      );
+      throw gatewayError;
+    }
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+});
+
+// Trạng thái thanh toán lấy từ cơ sở dữ liệu, không tin query status trên URL.
+router.get("/:id/payment-status", async (req, res) => {
+  try {
+    const order = await Order.findOne({ _id: req.params.id, user: req.user._id });
+    if (!order) return res.status(404).json({ message: "Không tìm thấy đơn hàng" });
+    const payment = await Payment.findOne({ order: order._id })
+      .sort({ createdAt: -1 })
+      .select("provider txnRef amount status transactionNo resultCode message paidAt createdAt");
+    return res.json({
+      orderId: order._id,
+      orderStatus: order.status,
+      paymentMethod: order.paymentMethod,
+      total: order.total,
+      paidAt: order.paidAt || null,
+      payment: payment || null,
+    });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
   }
 });
 
@@ -175,8 +224,16 @@ router.put("/:id/status", adminOnly, async (req, res) => {
     }
     const order = await Order.findById(req.params.id);
     if (!order) return res.status(404).json({ message: "Không tìm thấy đơn hàng" });
-
-    if (status === "cancelled") await restoreStock(order);
+    if (order.status === "paid" && status !== "paid") {
+      return res.status(409).json({ message: "Đơn hàng đã thanh toán, không thể chuyển về trạng thái khác tại đây" });
+    }
+    if (status === "cancelled") {
+      const successfulPayment = await Payment.exists({ order: order._id, status: "success" });
+      if (successfulPayment) {
+        return res.status(409).json({ message: "Đơn hàng có giao dịch đã thanh toán; cần xử lý hoàn tiền trước khi hủy" });
+      }
+      await restoreStock(order);
+    }
     if (status === "paid") {
       await deductStock(order);
       order.paidAt = order.paidAt || new Date();
