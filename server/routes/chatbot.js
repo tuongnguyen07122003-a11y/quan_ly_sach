@@ -60,6 +60,8 @@ function parseCriteria(raw) {
     keyword: cleanText(value.keyword, 120),
     category: cleanText(value.category, 80),
     author: cleanText(value.author, 100),
+    excludedAuthors: [],
+    excludedTitles: [],
     maxPrice: asNumber(value.maxPrice),
     maxPriceExclusive: false,
     minYear: asNumber(value.minYear),
@@ -83,11 +85,49 @@ const normalizeForMatch = (value) =>
     .replace(/\s+/g, " ")
     .trim();
 
-function normalizeQuestionCriteria(question, criteria, authors = [], categories = []) {
+function normalizeQuestionCriteria(question, criteria, authors = [], categories = [], titles = []) {
   const q = String(question || "").trim().toLocaleLowerCase("vi");
   const normalizedQuestion = normalizeForMatch(q);
   const normalizedPhraseQuestion = ` ${normalizedQuestion.replace(/[,.!?;:()[\]{}]/g, " ").replace(/\s+/g, " ").trim()} `;
-  const next = { ...criteria };
+  const next = { ...criteria, excludedAuthors: [], excludedTitles: [] };
+
+  // Tìm các mệnh đề loại trừ trong câu hỏi đã bỏ dấu để xử lý tiếng Việt ổn định.
+  // Ví dụ: "trừ Dế Mèn phiêu lưu ký" và
+  // "trừ tất cả sách của tác giả Tô Hoài".
+  const exclusionMarkers = [...normalizedQuestion.matchAll(/(?:^|\s)(trừ|tru|ngoai tru|loai tru|khong bao gom|khong ke)(?=\s|$)/gu)]
+    .map((match) => ({ start: match.index + (match[0].length - match[1].length), end: match.index + match[0].length }));
+  const getExcludedNames = (names, kind) => {
+    const found = [];
+    for (const rawName of names) {
+      if (!rawName) continue;
+      const name = normalizeForMatch(rawName);
+      if (name.length < (kind === "author" ? 2 : 3)) continue;
+      let cursor = 0;
+      let matchIndex = -1;
+      while ((cursor = normalizedQuestion.indexOf(name, cursor)) !== -1) {
+        const marker = [...exclusionMarkers].reverse().find((item) => item.end <= cursor);
+        if (marker) {
+          const between = normalizedQuestion.slice(marker.end, cursor).trim();
+          // Các từ nối/định danh được phép nằm giữa "trừ" và tên cần loại.
+          const authorDescriptor = /(?:^|\s)(?:tac gia|nha van)(?:\s|$)/u.test(between) ||
+            /(?:^|\s)sach\s+cua(?:\s|$)/u.test(between);
+          const titleDescriptor = /(?:^|\s)(?:sach|cuon sach|quyen sach|tac pham)(?:\s|$)/u.test(between) && !authorDescriptor;
+          const allowedBetween = /^(?:(?:tat ca|cac|nhung|toan bo|sach|cuon sach|quyen sach|tac pham|cua|tac gia|nha van)\s*)*$/u.test(between);
+          const correctKind = kind === "author" ? (authorDescriptor || (!titleDescriptor && between === "")) : !authorDescriptor;
+          if (allowedBetween && correctKind) {
+            matchIndex = cursor;
+            break;
+          }
+        }
+        cursor += Math.max(name.length, 1);
+      }
+      if (matchIndex >= 0) found.push(String(rawName));
+    }
+    return found;
+  };
+
+  next.excludedAuthors = getExcludedNames(authors, "author");
+  next.excludedTitles = getExcludedNames(titles, "title");
 
   // Nhận diện yêu cầu tìm sách có giá cao/thấp nhất bằng quy tắc chắc chắn.
   const asksMostExpensive = /(?:dat\s+nhat|gia\s+(?:cao|mac|dat)\s+nhat|cao\s+tien\s+nhat)/u.test(normalizedQuestion);
@@ -100,26 +140,23 @@ function normalizeQuestionCriteria(question, criteria, authors = [], categories 
     next.maxPrice = null;
     next.minYear = null;
     next.maxYear = null;
-    // Chỉ lọc còn hàng nếu người dùng yêu cầu rõ.
     next.onlyAvailable = /con hang|dang ban|co san/u.test(normalizedQuestion);
     next.intent = "search";
   }
 
-  // Nhận diện ngưỡng giá: dưới 50k, dưới 50 nghìn, dưới 50.000đ,
-  // ít hơn 0,1 triệu... Không phụ thuộc kết quả trích xuất của Ollama.
+  // Nhận diện ngưỡng giá độc lập với kết quả phân tích của Ollama.
   const priceMatch = normalizedQuestion.match(
     /(?:duoi|nho hon|thap hon|it hon|<)\s*(\d+(?:[.,]\d+)?)\s*(k|nghin|ngan|trieu)?/u
   );
   if (priceMatch) {
     const rawAmount = priceMatch[1];
-    // Dấu chấm trong "50.000" là phân tách hàng nghìn; dấu phẩy thường là thập phân.
     let amount = Number(
       rawAmount.includes(".") && /^\d{1,3}(?:\.\d{3})+$/.test(rawAmount)
         ? rawAmount.replace(/\./g, "")
         : rawAmount.replace(",", ".")
     );
     const unit = priceMatch[2] || "";
-    if (unit === "k" || unit === "nghin" || unit === "ngan") amount *= 1000;
+    if (["k", "nghin", "ngan"].includes(unit)) amount *= 1000;
     if (unit === "trieu") amount *= 1000000;
     if (Number.isFinite(amount)) {
       next.maxPrice = amount;
@@ -129,10 +166,10 @@ function normalizeQuestionCriteria(question, criteria, authors = [], categories 
     }
   }
 
-  // Tên tác giả và thể loại lấy từ chính dữ liệu MongoDB, không đoán tên
-  // bằng mô hình. So sánh không phân biệt dấu tiếng Việt.
+  const excludedAuthorSet = new Set(next.excludedAuthors.map(normalizeForMatch));
   const matchedAuthor = [...authors]
-    .filter((name) => name && normalizeForMatch(name).length >= 3 &&
+    .filter((name) => name && !excludedAuthorSet.has(normalizeForMatch(name)) &&
+      normalizeForMatch(name).length >= 3 &&
       normalizedPhraseQuestion.includes(` ${normalizeForMatch(name)} `))
     .sort((a, b) => String(b).length - String(a).length)[0];
   const matchedCategory = [...categories]
@@ -140,29 +177,11 @@ function normalizeQuestionCriteria(question, criteria, authors = [], categories 
       normalizedPhraseQuestion.includes(` ${normalizeForMatch(name)} `))
     .sort((a, b) => String(b).length - String(a).length)[0];
 
-  // Chỉ giữ tác giả/thể loại mà câu hỏi thực sự nhắc đến và có trong DB.
-  // Loại bỏ các nhãn do mô hình tự suy diễn sai (nguyên nhân dễ làm truy vấn rỗng).
   next.author = matchedAuthor ? String(matchedAuthor) : "";
   next.category = matchedCategory ? String(matchedCategory) : "";
-  if (matchedAuthor || matchedCategory) {
+  if (matchedAuthor || matchedCategory || next.excludedAuthors.length || next.excludedTitles.length) {
     next.keyword = "";
     next.intent = "search";
-  }
-
-  // Cụm "nhà văn/tác giả X" có thể bỏ sót nếu tên tác giả không có trong
-  // danh sách distinct (ví dụ database đang rỗng); chỉ gỡ tiền tố, không tự đoán.
-  if (!matchedAuthor) {
-    const authorPhrase = q.match(/(?:nha\s+van|tac\s+gia)\s+([^,.!?;]+)/u);
-    if (authorPhrase?.[1]) {
-      const candidate = authorPhrase[1].trim();
-      const known = authors.find((name) => normalizeForMatch(name) === normalizeForMatch(candidate));
-      if (known) {
-        next.author = String(known);
-        next.keyword = "";
-        next.category = "";
-        next.intent = "search";
-      }
-    }
   }
 
   return next;
@@ -223,8 +242,16 @@ async function findBooks(criteria) {
     hardFilter.category = new RegExp(`^${escapeRegex(criteria.category)}$`, "i");
   }
   if (criteria.author) {
-    hardFilter.author = new RegExp(escapeRegex(criteria.author), "i");
+    hardFilter.author = new RegExp(`^${escapeRegex(criteria.author)}$`, "i");
   }
+  const exclusionConditions = [];
+  for (const author of criteria.excludedAuthors || []) {
+    exclusionConditions.push({ author: new RegExp(`^${escapeRegex(author)}$`, "i") });
+  }
+  for (const title of criteria.excludedTitles || []) {
+    exclusionConditions.push({ title: new RegExp(`^${escapeRegex(title)}$`, "i") });
+  }
+  if (exclusionConditions.length) hardFilter.$nor = exclusionConditions;
 
   // Với yêu cầu đắt nhất/rẻ nhất, để MongoDB sắp xếp trên toàn bộ tập dữ liệu
   // thay vì chỉ sắp xếp một tập ứng viên giới hạn.
@@ -299,17 +326,19 @@ Quy tắc: keyword là tên sách hoặc chủ đề cốt lõi, không chép c�
     console.warn("Chatbot không phân tích được bằng Ollama, dùng tìm kiếm từ khóa:", error.message);
     criteria = {
       intent: "search", keyword: question, category: "", author: "",
+      excludedAuthors: [], excludedTitles: [],
       maxPrice: null, minYear: null, maxYear: null, onlyAvailable: true,
       limit: 5, clarification: "",
     };
   }
 
   try {
-    const [authors, categories] = await Promise.all([
+    const [authors, categories, titles] = await Promise.all([
       Book.distinct("author"),
       Book.distinct("category"),
+      Book.distinct("title"),
     ]);
-    criteria = normalizeQuestionCriteria(question, criteria, authors, categories);
+    criteria = normalizeQuestionCriteria(question, criteria, authors, categories, titles);
   } catch (error) {
     console.warn("Không đọc được danh sách tác giả/thể loại để chuẩn hóa câu hỏi:", error.message);
     criteria = normalizeQuestionCriteria(question, criteria);
@@ -328,6 +357,8 @@ Quy tắc: keyword là tên sách hoặc chủ đề cốt lõi, không chép c�
     console.info("[Chatbot] MongoDB search", {
       database: Book.db?.name || "unknown",
       author: criteria.author || null,
+      excludedAuthors: criteria.excludedAuthors || [],
+      excludedTitles: criteria.excludedTitles || [],
       category: criteria.category || null,
       maxPrice: criteria.maxPrice,
       priceOrder: criteria.priceOrder,

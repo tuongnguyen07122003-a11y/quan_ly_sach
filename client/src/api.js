@@ -64,6 +64,7 @@ export const deleteUser = (id) => request(`/users/${id}`, { method: "DELETE" });
 export const createOrder = (data) => post("/orders", data);
 export const getMyOrders = () => request("/orders/mine");
 export const getPayUrl = (orderId, provider) => post(`/orders/${orderId}/${provider}`, {});
+export const getOrderPaymentStatus = (orderId) => request(`/orders/${encodeURIComponent(orderId)}/payment-status`);
 export const getAllOrders = () => request("/orders");
 export const updateOrderStatus = (id, status) => put(`/orders/${id}/status`, { status });
 

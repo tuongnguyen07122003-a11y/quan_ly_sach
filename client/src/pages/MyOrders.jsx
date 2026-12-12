@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { getMyOrders, getPayUrl } from "../api.js";
 import { formatVND, METHOD_LABEL, statusInfo } from "../utils/format.js";
@@ -9,9 +9,22 @@ export default function MyOrders() {
   const [orders, setOrders] = useState([]);
   const [error, setError] = useState(location.state?.error || "");
 
-  useEffect(() => {
-    getMyOrders().then(setOrders).catch((e) => setError(e.message));
+  const refreshOrders = useCallback(async () => {
+    try {
+      setOrders(await getMyOrders());
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
   }, []);
+
+  useEffect(() => {
+    refreshOrders();
+    // Keep pending/failed online orders fresh. If the user closed the gateway
+    // tab after paying, VNPay IPN can still update the order on the server.
+    const timer = setInterval(refreshOrders, 7000);
+    return () => clearInterval(timer);
+  }, [refreshOrders]);
 
   const payAgain = async (id, provider) => {
     try {
